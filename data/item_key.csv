@@ -1,0 +1,31 @@
+statement_id,statement_type,item_no,sosci_var,label,text_en,expert_agree,expert_flag
+parent_focus,myth,1,A120,Parent focus,Psychotherapy is primarily concerned with the relationship with one’s parents.,5,0
+medication_prescription,myth,2,A125,Medication prescription,"In psychotherapy, medication is usually prescribed.",5,0
+long_duration,myth,3,A124,Long duration,Psychotherapy lasts at least three years or longer.,4,0
+mind_brain_separation,myth,4,A118,Mind–brain separation,"Psychotherapy changes only the mind, not the brain.",5,0
+medication_superiority,myth,5,A122,Medication superiority,Medications work much better and faster than psychotherapy.,5,0
+severe_cases_only,myth,6,A115,Severe cases only,Psychotherapy is only for severely troubled people.,5,0
+suicides,myth,7,A109,Suicides,Suicides are relatively rare.,4,0
+weakness,myth,8,A119,Weakness,People in psychotherapy are too weak to help themselves.,5,0
+split_personality,myth,9,A117,Split personality,Schizophrenia is a “split personality” disorder.,5,0
+repressed_memories,myth,10,A127,Repressed memories,Psychotherapy always uncovers repressed memories.,5,0
+benzodiazepines,myth,11,A126,Benzodiazepines,Benzodiazepines and St. John’s wort are highly effective treatments.,5,0
+willpower,myth,12,A111,Willpower,Addiction is simply a lack of willpower.,5,0
+ect_risks,myth,13,A129,Risks of ECT,Electroconvulsive therapy is ineffective and a form of torture.,4,0
+prevalence,myth,14,A108,Prevalence,Mental disorders are relatively rare.,5,0
+eating_disorders,myth,15,A130,Eating disorders,Eating disorders always involve being underweight.,5,0
+life_years,fact,16,A101,Life years,People in Western countries lose the most healthy life years due to mental disorders.,5,0
+risk_factor,fact,17,A102,Risk factor,One of the most significant risk factors for mental illness is experiencing childhood abuse.,5,0
+ect_effectiveness,fact,18,A103,ECT effectiveness,Electroconvulsive therapy is one of the most effective treatments for severe depression.,3,1
+childhood_abuse,fact,19,A112,Childhood abuse,The prevalence of child abuse is approximately 30 percent in the general population.,2,1
+illness_definition,fact,20,A123,Illness,"No one is mentally ill; rather, they currently meet the criteria for a mental disorder.",4,0
+retirement,fact,21,A104,Retirement,Mental health disorders are one of the main reasons for early retirement.,5,0
+positive_effects,fact,22,A128,Positive effects,Psychotherapy as a treatment has shown positive effects for all mental disorders.,2,1
+evidence_based,fact,23,A113,Evidence based,The effectiveness of psychotherapy has been scientifically proven.,5,0
+psychodynamic,fact,24,A105,Psychodynamic,The scientific evidence supporting psychodynamic approaches is less robust than that for cognitive behavioral therapy.,4,0
+somatic_evaluation,fact,25,A106,Somatic evaluation,"As part of psychotherapeutic treatment, a somatic evaluation should always be conducted.",5,0
+medication_risks,fact,26,A116,Medication risks,Some psychiatric medications have severe side effects.,5,0
+therapeutic_relationship,fact,27,A114,Therapeutic relationship,The relationship between therapist and patient is one of the most important factors in the success of therapy.,5,0
+neuroimaging_evidence,fact,28,A121,Neuroimaging evidence,Imaging techniques show that successful psychotherapy can bring about structural and functional changes in the brain.,5,0
+social_conflicts,fact,29,A110,Social conflicts,Activities aimed solely at resolving social conflicts do not constitute psychotherapy.,4,0
+neuroplasticity,fact,30,A107,Neuroplasticity,Psychotherapy can alter brain structure and function.,5,0

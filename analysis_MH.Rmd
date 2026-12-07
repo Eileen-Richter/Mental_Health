@@ -1,0 +1,928 @@
+---
+title: "Mental Health Literacy Across Psychology Students and Large Language Models"
+subtitle: "Analysis notebook"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+params:
+  excluded_items: !r character(0)
+---
+
+This notebook reproduces all analyses, tables and figures reported in the manuscript and in Multimedia Appendix 1. It runs from the raw data in `data/` and writes all outputs to `output/`.
+
+# Setup
+
+```{r, message = FALSE}
+library(dplyr)
+library(tidyr)
+library(readr)
+library(purrr)
+library(ggplot2)
+library(scales)
+library(patchwork)
+library(lme4)
+library(emmeans)
+library(gghalves)
+library(blme)
+
+path_raw <- "data"
+path_tables <- file.path("output", "tables")
+path_figs <- file.path("output", "figures")
+dir.create(path_tables, recursive = TRUE, showWarnings = FALSE)
+dir.create(path_figs, recursive = TRUE, showWarnings = FALSE)
+
+excluded_items <- params$excluded_items
+
+group_levels <- c(
+  "Bachelor S1",
+  "Advanced students",
+  "GPT-5.4",
+  "Claude Sonnet 4.5",
+  "DeepSeek V3.2",
+  "GLM-5")
+
+response_levels <- c("Accurate", "Inaccurate", "Do not know")
+```
+
+# Statements
+
+All statements are defined once in `data/item_key.csv`. The file links the SoSci Survey variable of each statement (students), its label (LLM data, tables and figures), its number in the expert rating, and the result of the expert rating. Student and LLM data are joined only through this file.
+
+```{r}
+item_key <- read_csv(file.path("data", "item_key.csv"), show_col_types = FALSE) %>%
+  mutate(statement_type = factor(statement_type, levels = c("myth", "fact")))
+item_key
+```
+
+# Students
+
+## Data
+
+The file contains all completed questionnaires. To protect the anonymity of the participants, timestamps and technical variables of SoSci Survey were removed. Responses are coded 1 = correct, 2 = incorrect, 3 = do not know.
+
+```{r}
+students_raw <- read_csv(
+  file.path(path_raw, "data_students.csv"),
+  show_col_types = FALSE)
+students_raw 
+students <- students_raw %>%
+  filter(FINISHED == 1) %>%
+  mutate(
+    respondent_id = paste0("Student_", CASE),
+    gender = case_when(
+      A001_01 == 2 ~ "Male",
+      A001_02 == 2 ~ "Female",
+      A001_03 == 2 ~ "Diverse",
+      TRUE ~ NA_character_),
+    age = as.numeric(A003_01),
+    degree = factor(A004, levels = 1:2, labels = c("Bachelor", "Master")),
+    semester = A005,
+    group = if_else(A004 == 1 & A005 == 1, "Bachelor S1", "Advanced students"),
+    group = factor(group, levels = group_levels[1:2]))
+```
+
+# Sample description
+
+```{r}
+# Group sizes
+students %>%
+  count(group)
+
+# Gender
+students %>%
+  count(gender) %>%
+  mutate(percent = round(n / sum(n) * 100, 1))
+
+# Age
+students %>%
+  summarise(
+    n_valid = sum(!is.na(age)),
+    mean = round(mean(age, na.rm = TRUE), 2),
+    sd = round(sd(age, na.rm = TRUE), 2),
+    min = min(age, na.rm = TRUE),
+    max = max(age, na.rm = TRUE))
+
+# Completion time in minutes
+students %>%
+  summarise(
+    mean = round(mean(TIME_SUM / 60), 1),
+    sd = round(sd(TIME_SUM / 60), 1))
+```
+
+Distribution of degree program and semester (Multimedia Appendix 1).
+
+```{r students-semester}
+table_semester <- students %>%
+  count(group, degree, semester, name = "n") %>%
+  arrange(group, degree, semester)
+
+table_semester
+
+write_csv(table_semester, file.path(path_tables, "table_semester_distribution.csv"))
+```
+
+## Responses
+
+Each response is classified as accurate, inaccurate or do not know. For facts, "correct" is accurate. For myths, "incorrect" is accurate. For the accuracy analyses, inaccurate and do not know responses are both coded as 0.
+
+```{r students-long}
+students_long <- students %>%
+  select(respondent_id, group, all_of(item_key$sosci_var)) %>%
+  pivot_longer(
+    cols = all_of(item_key$sosci_var),
+    names_to = "sosci_var",
+    values_to = "raw_response") %>%
+  left_join(
+    item_key %>% select(sosci_var, statement_id, statement_type, label),
+    by = "sosci_var") %>%
+  mutate(
+    response = case_when(
+      raw_response == 3 ~ "Do not know",
+      statement_type == "fact" & raw_response == 1 ~ "Accurate",
+      statement_type == "fact" & raw_response == 2 ~ "Inaccurate",
+      statement_type == "myth" & raw_response == 2 ~ "Accurate",
+      statement_type == "myth" & raw_response == 1 ~ "Inaccurate",
+      TRUE ~ NA_character_),
+    response = factor(response, levels = response_levels),
+    accuracy = as.integer(response == "Accurate"),
+    source = "Students") %>%
+  select(respondent_id, group, source, statement_id, statement_type, label, response, accuracy)
+
+students_long
+```
+
+# LLMs
+
+## Data
+
+The file contains 80 runs of the 30 statements for each of the four models. Responses are coded 0 = accurate, 1 = inaccurate, 2 = do not know.
+
+```{r}
+llm_raw <- read_csv(file.path(path_raw, "llm_responses.csv"), show_col_types = FALSE) %>%
+  rename(group = model)
+
+llm_raw %>%
+  count(group)
+```
+
+## Responses
+
+```{r}
+llm_long <- llm_raw %>%
+  left_join(
+    item_key %>% select(label, statement_id, statement_type),
+    by = c("item_label" = "label")) %>%
+  mutate(
+    respondent_id = paste0(group, "_Run_", run),
+    group = factor(group, levels = group_levels[3:6]),
+    response = case_when(
+      code == 0 ~ "Accurate",
+      code == 1 ~ "Inaccurate",
+      code == 2 ~ "Do not know",
+      TRUE ~ NA_character_),
+    response = factor(response, levels = response_levels),
+    accuracy = as.integer(response == "Accurate"),
+    source = "LLMs") %>%
+  select(respondent_id, group, source, statement_id, statement_type, label = item_label, response, accuracy)
+
+llm_long
+```
+
+## Table 3
+
+Response frequencies by LLM and statement type.
+
+```{r}
+table_3 <- llm_long %>%
+  count(group, statement_type, response, .drop = FALSE) %>%
+  group_by(group, statement_type) %>%
+  mutate(value = paste0(n, " (", round(n / sum(n) * 100, 1), ")")) %>%
+  ungroup() %>%
+  select(group, statement_type, response, value) %>%
+  pivot_wider(names_from = response, values_from = value)
+
+table_3
+
+write_csv(table_3, file.path(path_tables, "table_3_llm_responses.csv"))
+```
+
+# Classification accuracy
+
+## Combined data
+
+Students and LLMs are combined into one data set with one row per classification. Statements listed in `excluded_items` are removed here, so all following analyses use the same statements.
+
+```{r}
+responses <- bind_rows(students_long, llm_long) %>%
+  filter(!statement_id %in% excluded_items) %>%
+  mutate(
+    group = factor(group, levels = group_levels),
+    source = factor(source, levels = c("Students", "LLMs")),
+    respondent_id = factor(respondent_id),
+    statement_id = factor(statement_id))
+
+responses %>%
+  group_by(group) %>%
+  summarise(
+    respondents = n_distinct(respondent_id),
+    statements = n_distinct(statement_id),
+    classifications = n())
+```
+
+## Accuracy scores
+
+Accuracy is averaged across the statements of each type, separately for each student and each LLM run.
+
+```{r}
+accuracy_scores <- responses %>%
+  group_by(source, group, respondent_id, statement_type) %>%
+  summarise(accuracy = mean(accuracy), .groups = "drop")
+
+accuracy_descriptives <- accuracy_scores %>%
+  group_by(group, statement_type) %>%
+  summarise(
+    n = n(),
+    mean = round(mean(accuracy) * 100, 1),
+    sd = round(sd(accuracy) * 100, 2),
+    .groups = "drop")
+
+accuracy_descriptives
+
+write_csv(accuracy_descriptives, file.path(path_tables, "accuracy_descriptives.csv"))
+```
+
+## Figure 1
+
+Classification accuracy for myths and facts among students and LLMs.
+
+```{r}
+plot_colors <- c(
+  "Students – Myths" = "#E6D94C",
+  "Students – Facts" = "#4C78A8",
+  "LLMs – Myths" = "#F28E2B",
+  "LLMs – Facts" = "#A879C6")
+
+figure_1_data <- accuracy_scores %>%
+  mutate(
+    type = if_else(statement_type == "myth", "Myths", "Facts"),
+    fill_group = factor(paste(source, "–", type), levels = names(plot_colors)),
+    x_position = as.numeric(group) + if_else(statement_type == "myth", -0.30, 0.30))
+
+figure_1 <- ggplot(figure_1_data, aes(x = x_position, y = accuracy)) +
+  geom_half_violin(
+    aes(group = interaction(group, statement_type), fill = fill_group, color = fill_group),
+    side = "r",
+    position = "identity",
+    width = 0.70,
+    scale = "width",
+    adjust = 1.15,
+    trim = TRUE,
+    alpha = 0.35,
+    linewidth = 0.9,
+    show.legend = FALSE) +
+  geom_boxplot(
+    aes(group = interaction(group, statement_type), fill = fill_group),
+    position = "identity",
+    width = 0.17,
+    color = "black",
+    linewidth = 0.85,
+    outlier.shape = NA,
+    key_glyph = "rect") +
+  scale_fill_manual(values = plot_colors, breaks = names(plot_colors)) +
+  scale_color_manual(values = plot_colors, guide = "none") +
+  scale_x_continuous(
+    breaks = 1:6,
+    labels = c("Bachelor\nS1", "Advanced\nstudents", "GPT-5.4", "Claude Sonnet\n4.5", "DeepSeek\nV3.2", "GLM-5"),
+    limits = c(0.40, 6.80),
+    expand = expansion(mult = 0)) +
+  scale_y_continuous(
+    breaks = seq(0, 1, by = 0.20),
+    labels = percent_format(accuracy = 1),
+    expand = expansion(mult = c(0, 0.02))) +
+  coord_cartesian(ylim = c(0, 1.02), clip = "off") +
+  labs(x = NULL, y = "Accuracy", fill = NULL) +
+  guides(fill = guide_legend(nrow = 1, override.aes = list(color = NA, alpha = 1))) +
+  theme_classic(base_size = 15) +
+  theme(
+    panel.grid.major = element_line(color = "grey85", linewidth = 0.8),
+    panel.grid.minor = element_blank(),
+    axis.title.y = element_text(size = 16, face = "bold"),
+    axis.text.x = element_text(size = 12, face = "bold", lineheight = 0.9, margin = margin(t = 7)),
+    axis.text.y = element_text(size = 12),
+    legend.position = "bottom",
+    legend.text = element_text(size = 12),
+    legend.key.width = unit(0.75, "cm"),
+    legend.key.height = unit(0.45, "cm"),
+    legend.margin = margin(t = 8),
+    plot.margin = margin(t = 12, r = 25, b = 10, l = 12))
+
+figure_1
+
+ggsave(file.path(path_figs, "figure_1_accuracy.pdf"), figure_1, width = 13, height = 6.5)
+```
+
+# Main model
+
+## Generalized linear mixed-effects model
+
+```{r}
+model_main <- glmer(
+  accuracy ~ group * statement_type + (1 | respondent_id) + (1 | statement_id),
+  data = responses,
+  family = binomial)
+
+summary(model_main)
+```
+
+Likelihood-ratio test of the interaction between group and statement type.
+
+```{r}
+model_no_interaction <- update(model_main, . ~ . - group:statement_type)
+
+anova(model_no_interaction, model_main)
+```
+
+## Estimated marginal means
+
+Model-estimated probability of an accurate classification for each group, separately for myths and facts.
+
+```{r}
+emm_main <- emmeans(model_main, ~ group | statement_type)
+
+summary(emm_main, type = "response")
+```
+
+## Model with weakly informative priors
+
+Claude Sonnet 4.5 classified all myths accurately, which leads to complete separation. The main model is therefore also fitted with weakly informative normal priors on the fixed effects (SD 10 for the intercept and 2.5 for all other coefficients). The contrasts involving Claude Sonnet 4.5 for myths in Table 4 are taken from this model.
+
+```{r}
+model_prior <- bglmer(
+  accuracy ~ group * statement_type + (1 | respondent_id) + (1 | statement_id),
+  data = responses,
+  family = binomial,
+  fixef.prior = normal(sd = c(10, 2.5)),
+  control = glmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 1e5)))
+
+summary(model_prior)
+
+model_prior_no_interaction <- update(model_prior, . ~ . - group:statement_type)
+
+anova(model_prior_no_interaction, model_prior)
+
+emm_prior <- emmeans(model_prior, ~ group | statement_type)
+
+summary(emm_prior, type = "response")
+```
+
+## Table 4
+
+Planned contrasts between groups, expressed as odds ratios. Confidence intervals are unadjusted. P values are Holm-adjusted within each statement type. Values for Claude Sonnet 4.5 on myths are taken from the model with weakly informative priors and marked with a.
+
+```{r}
+planned_contrasts <- list(
+  "Advanced students vs Bachelor S1" = c(-1, 1, 0, 0, 0, 0),
+  "GPT-5.4 vs Bachelor S1" = c(-1, 0, 1, 0, 0, 0),
+  "GPT-5.4 vs Advanced students" = c(0, -1, 1, 0, 0, 0),
+  "Claude Sonnet 4.5 vs Bachelor S1" = c(-1, 0, 0, 1, 0, 0),
+  "Claude Sonnet 4.5 vs Advanced students" = c(0, -1, 0, 1, 0, 0),
+  "DeepSeek V3.2 vs Bachelor S1" = c(-1, 0, 0, 0, 1, 0),
+  "DeepSeek V3.2 vs Advanced students" = c(0, -1, 0, 0, 1, 0),
+  "GLM-5 vs Bachelor S1" = c(-1, 0, 0, 0, 0, 1),
+  "GLM-5 vs Advanced students" = c(0, -1, 0, 0, 0, 1))
+
+format_contrasts <- function(emm) {
+  contrasts <- contrast(emm, method = planned_contrasts)
+  ci <- summary(contrasts, type = "response", infer = c(TRUE, FALSE), adjust = "none") %>% as.data.frame()
+  p <- summary(contrasts, type = "response", infer = c(FALSE, TRUE), adjust = "holm") %>% as.data.frame()
+  ci %>%
+    select(statement_type, contrast, odds.ratio, asymp.LCL, asymp.UCL) %>%
+    left_join(p %>% select(statement_type, contrast, p.value), by = c("statement_type", "contrast")) %>%
+    mutate(
+      odds_ratio = sprintf("%.2f", odds.ratio),
+      ci = sprintf("%.2f-%.2f", asymp.LCL, asymp.UCL),
+      p = if_else(p.value < .001, "<.001", sub("^0", "", sprintf("%.3f", p.value)))) %>%
+    select(statement_type, contrast, odds_ratio, ci, p)}
+
+contrasts_main <- format_contrasts(emm_main)
+contrasts_prior <- format_contrasts(emm_prior)
+
+separation <- contrasts_main$statement_type == "myth" & grepl("Claude", contrasts_main$contrast)
+
+table_4 <- contrasts_main
+table_4[separation, c("odds_ratio", "ci", "p")] <- contrasts_prior[separation, c("odds_ratio", "ci", "p")]
+table_4$odds_ratio[separation] <- paste0(table_4$odds_ratio[separation], "a")
+
+table_4 
+
+write_csv(table_4, file.path(path_tables, "table_4_planned_contrasts.csv"))
+```
+
+# Item-level results
+
+## Response distributions
+
+Frequencies and percentages of accurate, inaccurate and do not know responses for each statement, separately for each group and pooled across the two student groups and across the four LLMs.
+
+```{r}
+summarise_items <- function(data, ...) {
+  data %>%
+    group_by(..., statement_type, label) %>%
+    summarise(
+      total = n(),
+      accurate = sum(response == "Accurate"),
+      inaccurate = sum(response == "Inaccurate"),
+      do_not_know = sum(response == "Do not know"),
+      .groups = "drop") %>%
+    mutate(
+      accurate_pct = accurate / total * 100,
+      inaccurate_pct = inaccurate / total * 100,
+      do_not_know_pct = do_not_know / total * 100)}
+
+item_results <- summarise_items(responses, source, group)
+item_results_pooled <- summarise_items(responses, source)
+```
+
+Pooled results for students and LLMs, as reported in the Results section.
+
+```{r}
+item_comparison <- item_results_pooled %>%
+  select(source, statement_type, label, accurate_pct, inaccurate_pct, do_not_know_pct) %>%
+  mutate(across(ends_with("_pct"), ~ round(.x, 1))) %>%
+  pivot_wider(names_from = source, values_from = ends_with("_pct")) %>%
+  mutate(difference_llms_minus_students = accurate_pct_LLMs - accurate_pct_Students) %>%
+  arrange(statement_type, desc(abs(difference_llms_minus_students)))
+
+item_comparison
+
+write_csv(item_comparison, file.path(path_tables, "item_comparison_students_llms.csv"))
+```
+
+Item-level response frequencies for each student group and each LLM (Multimedia Appendix 1).
+
+```{r}
+table_items <- item_results %>%
+  mutate(
+    Accurate = sprintf("%d (%.1f)", accurate, accurate_pct),
+    Inaccurate = sprintf("%d (%.1f)", inaccurate, inaccurate_pct),
+    `Do not know` = sprintf("%d (%.1f)", do_not_know, do_not_know_pct)) %>%
+  select(group, statement_type, label, Accurate, Inaccurate, `Do not know`) %>%
+  arrange(group, statement_type, label)
+
+write_csv(table_items, file.path(path_tables, "table_item_responses_by_group.csv"))
+```
+
+## Figure 2
+
+Response distributions for each statement, pooled across students and across LLMs. Within myths and facts, statements are ordered by students' accuracy.
+
+```{r}
+item_colors <- c(
+  "Students – Accurate" = "#009E73",
+  "Students – Inaccurate" = "#C44E52",
+  "Students – Do not know" = "#576164",
+  "LLMs – Accurate" = "#82CF96",
+  "LLMs – Inaccurate" = "#FF9292",
+  "LLMs – Do not know" = "#D3D3D3")
+
+figure_2_order <- item_results_pooled %>%
+  filter(source == "Students") %>%
+  arrange(statement_type == "myth", accurate_pct) %>%
+  pull(label)
+
+n_facts <- sum(item_results_pooled$source == "Students" & item_results_pooled$statement_type == "fact")
+
+figure_2_data <- item_results_pooled %>%
+  select(source, label, accurate_pct, inaccurate_pct, do_not_know_pct) %>%
+  pivot_longer(ends_with("_pct"), names_to = "response", values_to = "percent") %>%
+  mutate(
+    response = factor(response, levels = c("accurate_pct", "inaccurate_pct", "do_not_know_pct"), labels = response_levels),
+    fill_group = factor(paste(source, "–", response), levels = names(item_colors)),
+    y_position = match(label, figure_2_order) + if_else(source == "Students", 0.18, -0.18)) %>%
+  arrange(y_position, response)
+
+figure_2 <- ggplot(figure_2_data, aes(x = percent, y = y_position, fill = fill_group)) +
+  geom_col(
+    aes(group = interaction(label, source)),
+    width = 0.34,
+    orientation = "y",
+    position = position_stack(reverse = TRUE)) +
+  geom_hline(yintercept = n_facts + 0.5, color = "black", linewidth = 0.7) +
+  scale_fill_manual(values = item_colors, breaks = names(item_colors)) +
+  scale_y_continuous(
+    breaks = seq_along(figure_2_order),
+    labels = figure_2_order,
+    expand = expansion(mult = 0.012)) +
+  scale_x_continuous(breaks = seq(0, 100, by = 10), expand = expansion(mult = 0)) +
+  coord_cartesian(xlim = c(0, 100)) +
+  labs(x = "Response distribution (%)", y = NULL, fill = NULL) +
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE)) +
+  theme_classic(base_size = 13) +
+  theme(
+    panel.grid.major.x = element_line(color = "#E5E5E5", linewidth = 0.5),
+    axis.text = element_text(size = 10),
+    axis.title.x = element_text(size = 12, face = "bold"),
+    axis.line.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    legend.position = "bottom",
+    legend.text = element_text(size = 11),
+    legend.key.width = unit(0.6, "cm"),
+    legend.key.height = unit(0.4, "cm"),
+    plot.margin = margin(t = 10, r = 15, b = 5, l = 10))
+
+figure_2
+
+ggsave(file.path(path_figs, "figure_2_item_responses.pdf"), figure_2, width = 10.5, height = 13)
+```
+
+## Supplementary figures
+
+Response distributions for each student group and each LLM. Statements are ordered by accuracy, with the highest accuracy at the top. M = myth, F = fact.
+
+```{r}
+plot_items <- function(data) {
+  data %>%
+    mutate(label = paste0(label, if_else(statement_type == "myth", " (M)", " (F)"))) %>%
+    arrange(accurate_pct) %>%
+    mutate(label = factor(label, levels = label)) %>%
+    select(label, accurate_pct, inaccurate_pct, do_not_know_pct) %>%
+    pivot_longer(ends_with("_pct"), names_to = "response", values_to = "percent") %>%
+    mutate(response = factor(response, levels = c("accurate_pct", "inaccurate_pct", "do_not_know_pct"), labels = response_levels)) %>%
+    ggplot(aes(x = percent, y = label, fill = response)) +
+    geom_col(width = 0.72, position = position_stack(reverse = TRUE)) +
+    scale_fill_manual(values = c("Accurate" = "#009E73", "Inaccurate" = "#C44E52", "Do not know" = "#999999")) +
+    scale_x_continuous(breaks = seq(0, 100, by = 10), expand = expansion(mult = 0)) +
+    coord_cartesian(xlim = c(0, 100)) +
+    labs(x = "Response distribution (%)", y = NULL, fill = NULL) +
+    theme_classic(base_size = 13) +
+    theme(
+      axis.text.y = element_text(size = 9.5),
+      axis.text.x = element_text(size = 10),
+      axis.title.x = element_text(size = 12, face = "bold"),
+      legend.position = "bottom",
+      legend.text = element_text(size = 11),
+      plot.margin = margin(t = 10, r = 15, b = 5, l = 10))}
+```
+
+Students, with first-semester students in panel A and advanced students in panel B.
+
+```{r, fig.width = 9, fig.height = 13}
+figure_students <- (plot_items(filter(item_results, group == "Bachelor S1")) + labs(tag = "A")) /
+  (plot_items(filter(item_results, group == "Advanced students")) + labs(tag = "B")) +
+  plot_layout(guides = "collect") &
+  theme(legend.position = "bottom", plot.tag = element_text(size = 17, face = "bold"))
+
+figure_students
+
+ggsave(file.path(path_figs, "figure_s_items_students.pdf"), figure_students, width = 9, height = 13)
+```
+
+LLMs, one figure per model.
+
+```{r}
+for (llm in group_levels[3:6]) {
+  figure_llm <- plot_items(filter(item_results, group == llm))
+  print(figure_llm + ggtitle(llm))
+  file_name <- paste0("figure_s_items_", gsub("[^A-Za-z0-9]+", "_", tolower(llm)))
+  ggsave(file.path(path_figs, paste0(file_name, ".pdf")), figure_llm, width = 9, height = 10)}
+```
+
+# Expert rating
+
+## Data
+
+Five experts independently rated each statement as myth (1) or fact (2) without knowing the original key.
+
+```{r}
+experts_raw <- read_csv(
+  file.path(path_raw, "data_expertrating.csv"),
+  show_col_types = FALSE)
+
+experts_long <- experts_raw %>%
+  mutate(rater = paste0("Rater ", row_number())) %>%
+  select(rater, starts_with("M001_")) %>%
+  pivot_longer(starts_with("M001_"), names_to = "variable", values_to = "rating") %>%
+  mutate(
+    item_no = as.integer(sub("M001_", "", variable)),
+    rating = if_else(rating == 1, "myth", "fact")) %>%
+  left_join(item_key %>% select(item_no, statement_id, statement_type, label, text_en), by = "item_no") %>%
+  mutate(agree = rating == statement_type)
+
+experts_long %>%
+  count(rater)
+```
+
+## Agreement with the original key
+
+```{r}
+cohen_kappa <- function(x, y) {
+  p_observed <- mean(x == y)
+  p_expected <- sum(prop.table(table(factor(x, c("myth", "fact")))) * prop.table(table(factor(y, c("myth", "fact")))))
+  (p_observed - p_expected) / (1 - p_expected)}
+
+experts_long %>%
+  summarise(agreement = sum(agree), total = n(), percent = round(mean(agree) * 100, 1))
+
+experts_long %>%
+  group_by(statement_type) %>%
+  summarise(agreement = sum(agree), total = n(), percent = round(mean(agree) * 100, 1))
+```
+
+Agreement of each rater with the key.
+
+```{r}
+table_rater_agreement <- experts_long %>%
+  group_by(rater) %>%
+  summarise(
+    agreement = sum(agree),
+    percent = round(mean(agree) * 100, 1),
+    cohens_kappa = round(cohen_kappa(rating, as.character(statement_type)), 2))
+
+table_rater_agreement
+
+write_csv(table_rater_agreement, file.path(path_tables, "table_expert_rater_agreement.csv"))
+```
+
+Agreement for each statement. Statements with less than 80% agreement, that is fewer than four of five experts, are flagged and excluded in the first sensitivity analysis.
+
+```{r}
+table_item_agreement <- experts_long %>%
+  group_by(item_no, statement_id, statement_type, label, text_en) %>%
+  summarise(
+    rated_myth = sum(rating == "myth"),
+    rated_fact = sum(rating == "fact"),
+    agreement = sum(agree),
+    n_raters = n(),
+    .groups = "drop") %>%
+  mutate(
+    majority = if_else(rated_myth > rated_fact, "myth", "fact"),
+    flagged = agreement / n_raters < 0.8)
+
+table_item_agreement %>%
+  select(item_no, label, statement_type, rated_myth, rated_fact, agreement, majority, flagged)
+
+write_csv(table_item_agreement, file.path(path_tables, "table_expert_item_agreement.csv"))
+
+flagged_items <- table_item_agreement %>%
+  filter(flagged) %>%
+  pull(statement_id)
+
+flagged_items
+```
+
+## Agreement among raters
+
+Fleiss' kappa across the five raters. The 95% CI is based on 5,000 bootstrap samples of statements.
+
+```{r}
+rating_matrix <- experts_long %>%
+  select(item_no, rater, rating) %>%
+  pivot_wider(names_from = rater, values_from = rating) %>%
+  select(-item_no) %>%
+  as.matrix()
+
+fleiss_kappa <- function(ratings) {
+  n_raters <- ncol(ratings)
+  counts <- cbind(rowSums(ratings == "myth"), rowSums(ratings == "fact"))
+  p_items <- (rowSums(counts^2) - n_raters) / (n_raters * (n_raters - 1))
+  p_categories <- colSums(counts) / sum(counts)
+  p_observed <- mean(p_items)
+  p_expected <- sum(p_categories^2)
+  (p_observed - p_expected) / (1 - p_expected)}
+
+fleiss_kappa(rating_matrix)
+
+set.seed(2026)
+fleiss_bootstrap <- replicate(5000, {
+  rows <- sample(nrow(rating_matrix), replace = TRUE)
+  fleiss_kappa(rating_matrix[rows, ])})
+
+quantile(fleiss_bootstrap, c(0.025, 0.975))
+```
+
+# Sensitivity analyses
+
+## Without statements with lower expert agreement
+
+The main model is fitted again without the statements with less than 80% expert agreement. As in the main model, the contrasts involving Claude Sonnet 4.5 for myths are taken from a model with weakly informative priors.
+
+```{r}
+responses_robust <- responses %>%
+  filter(!statement_id %in% flagged_items) %>%
+  droplevels()
+
+responses_robust %>%
+  distinct(statement_type, statement_id) %>%
+  count(statement_type)
+
+model_robust <- glmer(
+  accuracy ~ group * statement_type + (1 | respondent_id) + (1 | statement_id),
+  data = responses_robust,
+  family = binomial)
+
+model_robust_no_interaction <- update(model_robust, . ~ . - group:statement_type)
+
+anova(model_robust_no_interaction, model_robust)
+
+model_robust_prior <- bglmer(
+  accuracy ~ group * statement_type + (1 | respondent_id) + (1 | statement_id),
+  data = responses_robust,
+  family = binomial,
+  fixef.prior = normal(sd = c(10, 2.5)),
+  control = glmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 1e5)))
+
+contrasts_robust <- format_contrasts(emmeans(model_robust, ~ group | statement_type))
+contrasts_robust_prior <- format_contrasts(emmeans(model_robust_prior, ~ group | statement_type))
+
+contrasts_robust[separation, c("odds_ratio", "ci", "p")] <- contrasts_robust_prior[separation, c("odds_ratio", "ci", "p")]
+contrasts_robust$odds_ratio[separation] <- paste0(contrasts_robust$odds_ratio[separation], "a")
+
+contrasts_robust 
+```
+
+## Comparison at the statement level (Table S11)
+
+Each statement is treated as the unit of analysis. For each statement, accuracy is computed per group, and the planned comparisons are tested across the statements of each type with Wilcoxon signed-rank tests. The mean difference is given in percentage points with a 95% bootstrap CI (5,000 samples of statements). P values are Holm-adjusted within each statement type.
+
+```{r}
+statement_accuracy <- responses %>%
+  group_by(group, statement_type, statement_id) %>%
+  summarise(accuracy = mean(accuracy) * 100, .groups = "drop") %>%
+  pivot_wider(names_from = group, values_from = accuracy)
+
+contrast_pairs <- tibble(contrast = names(planned_contrasts)) %>%
+  mutate(
+    first = sub(" vs .*", "", contrast),
+    second = sub(".* vs ", "", contrast))
+
+set.seed(2026)
+table_s11 <- statement_accuracy %>%
+  group_by(statement_type) %>%
+  group_modify(~ {
+    map_dfr(seq_len(nrow(contrast_pairs)), function(i) {
+      difference <- .x[[contrast_pairs$first[i]]] - .x[[contrast_pairs$second[i]]]
+      bootstrap <- replicate(5000, mean(sample(difference, replace = TRUE)))
+      tibble(
+        contrast = contrast_pairs$contrast[i],
+        mean_difference = mean(difference),
+        ci_lower = quantile(bootstrap, 0.025),
+        ci_upper = quantile(bootstrap, 0.975),
+        statements_higher = sum(difference > 0),
+        statements_lower = sum(difference < 0),
+        p_value = wilcox.test(difference, exact = FALSE)$p.value)})}) %>%
+  mutate(p_holm = p.adjust(p_value, method = "holm")) %>%
+  ungroup() %>%
+  mutate(
+    difference = sprintf("%.1f (%.1f to %.1f)", mean_difference, ci_lower, ci_upper),
+    p = if_else(p_holm < .001, "<.001", sub("^0", "", sprintf("%.3f", p_holm)))) %>%
+  select(statement_type, contrast, difference, statements_higher, statements_lower, p)
+
+table_s11
+
+write_csv(table_s11, file.path(path_tables, "table_s11_statement_level.csv"))
+```
+
+## Do not know responses (Table S12)
+
+Committed responses are accurate or inaccurate classifications. Accuracy among committed responses ignores do not know responses. Inaccurate responses are given as a percentage of all responses.
+
+```{r}
+table_s12 <- responses %>%
+  group_by(group, statement_type) %>%
+  summarise(
+    committed = mean(response != "Do not know") * 100,
+    accuracy_committed = sum(response == "Accurate") / sum(response != "Do not know") * 100,
+    inaccurate = mean(response == "Inaccurate") * 100,
+    .groups = "drop") %>%
+  mutate(across(c(committed, accuracy_committed, inaccurate), ~ round(.x, 1)))
+
+table_s12 
+
+write_csv(table_s12, file.path(path_tables, "table_s12_do_not_know.csv"))
+```
+
+The main model is fitted again with only committed responses. Because GLM-5 classified all facts and Claude Sonnet 4.5 all myths accurately in this subset, the model uses the weakly informative priors described above.
+
+```{r}
+responses_committed <- responses %>%
+  filter(response != "Do not know")
+
+model_committed <- bglmer(
+  accuracy ~ group * statement_type + (1 | respondent_id) + (1 | statement_id),
+  data = responses_committed,
+  family = binomial,
+  fixef.prior = normal(sd = c(10, 2.5)),
+  control = glmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 1e5)))
+
+model_committed_no_interaction <- update(model_committed, . ~ . - group:statement_type)
+
+anova(model_committed_no_interaction, model_committed)
+
+contrasts_committed <- format_contrasts(emmeans(model_committed, ~ group | statement_type))
+
+contrasts_committed 
+```
+
+## Model-based sensitivity analyses (Table S10)
+
+Planned contrasts of the main model and the model-based sensitivity analyses side by side.
+
+```{r}
+combine_contrasts <- function(x, name) {
+  x %>%
+    transmute(statement_type, contrast, or_ci = paste0(odds_ratio, " (", ci, ")"), p) %>%
+    rename_with(~ paste0(name, "_", .x), c(or_ci, p))}
+
+table_s10 <- combine_contrasts(table_4, "main") %>%
+  left_join(combine_contrasts(contrasts_robust, "without_low_agreement"), by = c("statement_type", "contrast")) %>%
+  left_join(combine_contrasts(contrasts_committed, "committed_only"), by = c("statement_type", "contrast"))
+
+table_s10
+
+write_csv(table_s10, file.path(path_tables, "table_s10_sensitivity.csv"))
+```
+
+# Item analysis (Table S9)
+
+Item difficulty is the proportion of accurate responses among students. Item discrimination is the correlation between the accuracy on a statement and the sum of accurate responses on the remaining statements of the same type (corrected item-total correlation). Statements with absolute wording contain terms such as always, only, simply, all, solely, or no one.
+
+```{r}
+absolute_statements <- c(
+  "mind_brain_separation", "severe_cases_only", "repressed_memories", "eating_disorders", "willpower",
+  "positive_effects", "somatic_evaluation", "social_conflicts", "illness_definition")
+
+students_accuracy <- responses %>%
+  filter(source == "Students") %>%
+  select(respondent_id, statement_id, statement_type, label, accuracy)
+
+table_s9 <- students_accuracy %>%
+  group_by(respondent_id, statement_type) %>%
+  mutate(rest_score = sum(accuracy) - accuracy) %>%
+  group_by(statement_id, statement_type, label) %>%
+  summarise(
+    difficulty = mean(accuracy),
+    discrimination = cor(accuracy, rest_score),
+    .groups = "drop") %>%
+  mutate(
+    absolute_wording = if_else(statement_id %in% absolute_statements, "Yes", "No"),
+    across(c(difficulty, discrimination), ~ round(.x, 2))) %>%
+  arrange(statement_type, desc(difficulty)) %>%
+  select(statement_type, label, absolute_wording, difficulty, discrimination)
+
+table_s9 
+
+write_csv(table_s9, file.path(path_tables, "table_s9_item_analysis.csv"))
+```
+
+Internal consistency of the myth and fact statements among students (Cronbach's alpha, equivalent to KR-20 for binary items).
+
+```{r}
+students_accuracy %>%
+  group_by(statement_type) %>%
+  group_modify(~ {
+    item_matrix <- .x %>%
+      pivot_wider(id_cols = respondent_id, names_from = statement_id, values_from = accuracy) %>%
+      select(-respondent_id) %>%
+      as.matrix()
+    k <- ncol(item_matrix)
+    tibble(
+      statements = k,
+      alpha = round(k / (k - 1) * (1 - sum(apply(item_matrix, 2, var)) / var(rowSums(item_matrix))), 2))})
+```
+
+Accuracy of students for statements with and without absolute wording (Discussion).
+
+```{r}
+students_accuracy %>%
+  mutate(absolute_wording = statement_id %in% absolute_statements) %>%
+  group_by(statement_type, absolute_wording) %>%
+  summarise(
+    statements = n_distinct(statement_id),
+    accuracy = round(mean(accuracy) * 100, 1),
+    .groups = "drop")
+```
+
+# Consistency of LLM responses
+
+Number of statements that each LLM classified identically in all 80 runs (Response to reviewers).
+
+```{r}
+llm_consistency <- llm_long %>%
+  group_by(group, statement_id) %>%
+  summarise(identical = n_distinct(response) == 1, .groups = "drop") %>%
+  group_by(group) %>%
+  summarise(identical_statements = sum(identical), statements = n())
+
+llm_consistency
+
+llm_consistency %>%
+  summarise(identical_statements = sum(identical_statements), combinations = sum(statements))
+```
+
+# Session info
+
+```{r}
+sessionInfo()
+```
