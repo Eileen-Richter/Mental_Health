@@ -17,7 +17,7 @@ The English statements and the prompt presented to the LLMs are reported in the 
 
 ## Coding
 
-**Student data.** Each statement is stored in the SoSci Survey variable listed in `data/item_key.csv` and coded 1 = correct, 2 = incorrect, 3 = do not know. Gender (A001) is stored with one variable per option (A001_01 male, A001_02 female, A001_03 diverse or not specified), coded 1 = not selected and 2 = selected. A003_01 is age, A004 the degree program (1 = Bachelor, 2 = Master), and A005 the semester (1–6 = semesters 1–6 of the Bachelor program, 7–10 = semesters 1–4 of the Master program).
+**Student data.** Each statement is stored in the SoSci Survey variable listed in `data/item_key.csv` and coded 1 = correct, 2 = incorrect, 3 = do not know. Gender (A001) is stored with one variable per option (A001_01 male, A001_02 female, A001_03 diverse or not specified), coded 1 = not selected and 2 = selected. A003_01 is age, A004 the degree program (1 = Bachelor, 2 = Master), and A005 the semester.
 
 **LLM data.** Each row is one response. `raw_response` contains the complete response of the model, `run` the run number (1–80), and `code` the classification relative to the answer key (0 = accurate, 1 = inaccurate, 2 = do not know).
 
